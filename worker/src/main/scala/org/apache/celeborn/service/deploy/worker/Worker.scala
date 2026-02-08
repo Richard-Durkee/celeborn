@@ -365,6 +365,17 @@ private[celeborn] class Worker(
   private var jvmQuake: JVMQuake = _
   if (conf.workerJvmQuakeEnabled) {
     jvmQuake = JVMQuake.create(conf, workerInfo.toUniqueId.replace(":", "-"))
+
+    // Register critical threads for monitoring
+    if (conf.workerJvmQuakeThreadCheckEnabled) {
+      jvmQuake.registerScheduler("forwardMessageScheduler", forwardMessageScheduler)
+      jvmQuake.registerThreadPool("replicateThreadPool", replicateThreadPool)
+      jvmQuake.registerThreadPool("commitThreadPool", commitThreadPool)
+      jvmQuake.registerScheduler("commitFinishedChecker", commitFinishedChecker)
+      jvmQuake.registerScheduler("asyncReplyPool", asyncReplyPool)
+      jvmQuake.registerThreadPool("cleanThreadPool", cleanThreadPool)
+    }
+
     jvmQuake.start()
   }
 

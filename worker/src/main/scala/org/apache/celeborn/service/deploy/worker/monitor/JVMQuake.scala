@@ -21,7 +21,9 @@ import java.io.File
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.util.UUID
-import java.util.concurrent.{ScheduledExecutorService, TimeUnit}
+import java.util.concurrent.{ConcurrentHashMap, ScheduledExecutorService, ThreadPoolExecutor, TimeUnit}
+
+import scala.collection.JavaConverters._
 
 import com.google.common.annotations.VisibleForTesting
 import com.sun.management.HotSpotDiagnosticMXBean
@@ -32,8 +34,8 @@ import org.apache.celeborn.common.internal.Logging
 import org.apache.celeborn.common.util.{ThreadUtils, Utils}
 
 /**
- * The JVM quake provides granular monitoring of GC behavior, which enables early detection of memory management
- * issues and facilitates fast failure.
+ * The JVM quake provides granular monitoring of GC behavior and thread health, which enables
+ * early detection of memory management issues and critical thread failures, facilitating fast failure.
  *
  * Note: The principle is in alignment with GC instability detection algorithm for jvmquake project of Netflix:
  * https://github.com/Netflix-Skunkworks/jvmquake.
@@ -48,6 +50,7 @@ class JVMQuake(conf: CelebornConf, uniqueId: String = UUID.randomUUID().toString
   var heapDumped: Boolean = false
 
   private[this] val enabled = conf.workerJvmQuakeEnabled
+  private[this] val threadCheckEnabled = conf.workerJvmQuakeThreadCheckEnabled
   private[this] val checkInterval = conf.workerJvmQuakeCheckInterval
   private[this] val runtimeWeight = conf.workerJvmQuakeRuntimeWeight
   private[this] val dumpThreshold = conf.workerJvmQuakeDumpThreshold.toNanos
@@ -60,6 +63,39 @@ class JVMQuake(conf: CelebornConf, uniqueId: String = UUID.randomUUID().toString
   private[this] var lastGCTime: Long = 0L
   private[this] var bucket: Long = 0L
   private[this] var scheduler: ScheduledExecutorService = _
+  @volatile private[this] var shuttingDown: Boolean = false
+
+  // Thread health monitoring
+  private[this] val monitoredThreadPools = new ConcurrentHashMap[String, ThreadPoolExecutor]()
+  private[this] val monitoredSchedulers = new ConcurrentHashMap[String, ScheduledExecutorService]()
+
+  /**
+   * Register a thread pool for health monitoring. If the pool terminates
+   * unexpectedly (not during graceful shutdown), the worker will exit.
+   *
+   * @param name Descriptive name for logging
+   * @param pool ThreadPoolExecutor to monitor
+   */
+  def registerThreadPool(name: String, pool: ThreadPoolExecutor): Unit = {
+    if (threadCheckEnabled) {
+      monitoredThreadPools.put(name, pool)
+      logInfo(s"Registered thread pool for monitoring: $name")
+    }
+  }
+
+  /**
+   * Register a scheduler for health monitoring. If the scheduler terminates
+   * unexpectedly (not during graceful shutdown), the worker will exit.
+   *
+   * @param name Descriptive name for logging
+   * @param scheduler ScheduledExecutorService to monitor
+   */
+  def registerScheduler(name: String, scheduler: ScheduledExecutorService): Unit = {
+    if (threadCheckEnabled) {
+      monitoredSchedulers.put(name, scheduler)
+      logInfo(s"Registered scheduler for monitoring: $name")
+    }
+  }
 
   def start(): Unit = {
     if (enabled) {
@@ -80,7 +116,36 @@ class JVMQuake(conf: CelebornConf, uniqueId: String = UUID.randomUUID().toString
 
   def stop(): Unit = {
     if (enabled) {
+      shuttingDown = true
       scheduler.shutdown()
+    }
+  }
+
+  /**
+   * Check health of all registered thread pools and schedulers.
+   * If any critical thread has terminated unexpectedly (and not during
+   * graceful shutdown), the worker will exit immediately.
+   *
+   * This prevents silent worker failures where threads die but the
+   * process continues running without processing requests.
+   */
+  private def checkThreadHealth(): Unit = {
+    if (!threadCheckEnabled || shuttingDown) {
+      return
+    }
+
+    monitoredThreadPools.asScala.foreach { case (name, pool) =>
+      if (pool.isTerminated) {
+        logError(s"Critical thread pool '$name' has terminated unexpectedly!")
+        System.exit(exitCode)
+      }
+    }
+
+    monitoredSchedulers.asScala.foreach { case (name, sched) =>
+      if (sched.isTerminated) {
+        logError(s"Critical scheduler '$name' has terminated unexpectedly!")
+        System.exit(exitCode)
+      }
     }
   }
 
@@ -106,6 +171,9 @@ class JVMQuake(conf: CelebornConf, uniqueId: String = UUID.randomUUID().toString
         System.exit(exitCode)
       }
     }
+
+    checkThreadHealth()
+
     lastExitTime = currentExitTime
     lastGCTime = currentGCTime
   }

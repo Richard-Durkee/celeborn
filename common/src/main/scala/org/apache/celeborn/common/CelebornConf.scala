@@ -887,6 +887,7 @@ class CelebornConf(loadDefaults: Boolean) extends Cloneable with Logging with Se
   def workerJvmProfilerOptions: String = get(WORKER_JVM_PROFILER_OPTIONS)
   def workerJvmProfilerLocalDir: String = get(WORKER_JVM_PROFILER_LOCAL_DIR)
   def workerJvmQuakeEnabled: Boolean = get(WORKER_JVM_QUAKE_ENABLED)
+  def workerJvmQuakeThreadCheckEnabled: Boolean = get(WORKER_JVM_QUAKE_THREAD_CHECK_ENABLED)
   def workerJvmQuakeCheckInterval: Long = get(WORKER_JVM_QUAKE_CHECK_INTERVAL)
   def workerJvmQuakeRuntimeWeight: Double = get(WORKER_JVM_QUAKE_RUNTIME_WEIGHT)
   def workerJvmQuakeDumpEnabled: Boolean = get(WORKER_JVM_QUAKE_DUMP_ENABLED)
@@ -4647,6 +4648,18 @@ object CelebornConf extends Logging {
       .doc("The exit code of system kill for the maximum GC 'deficit' during worker jvm quake.")
       .intConf
       .createWithDefault(502)
+
+  val WORKER_JVM_QUAKE_THREAD_CHECK_ENABLED: ConfigEntry[Boolean] =
+    buildConf("celeborn.worker.jvmQuake.threadCheck.enabled")
+      .categories("worker")
+      .version("0.6.0")
+      .doc("When true, JVM Quake will monitor critical worker threads (forwardMessageScheduler, " +
+        "replicateThreadPool, commitThreadPool, commitFinishedChecker, asyncReplyPool, " +
+        "cleanThreadPool) and trigger worker shutdown if any thread pool terminates " +
+        "unexpectedly. This prevents silent worker failures where threads die but the " +
+        "process continues running.")
+      .booleanConf
+      .createWithDefault(true)
 
   val APPLICATION_HEARTBEAT_INTERVAL: ConfigEntry[Long] =
     buildConf("celeborn.client.application.heartbeatInterval")
